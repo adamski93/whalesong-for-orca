@@ -963,3 +963,8 @@ kbd {
   min-width: 0;
   text-align: right;
 }
+
+/* .toggle (declared later) zeroed the side padding, so the label and switch touched the box edge. */
+.toggle.autoread {
+  padding: 10px 12px;
+}
