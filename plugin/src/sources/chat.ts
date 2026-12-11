@@ -13,7 +13,11 @@ import { join } from "node:path";
 import { query, type Row } from "../sqlite.ts";
 import { isSilent, oneLine, pathOf, placeOf, summarize, type Conversation, type Reply, type Step } from "../replies.ts";
 
-export const chatDb = () => join(process.env.ORCA_USER_DATA ?? join(homedir(), ".config", "orca"), "agent-session-domain.db");
+/** Orca's data folder. On Windows it is %APPDATA%\\orca, not ~/.config/orca. */
+export const orcaDir = () =>
+  process.env.ORCA_USER_DATA ??
+  (process.platform === "win32" ? join(process.env.APPDATA ?? join(homedir(), "AppData", "Roaming"), "orca") : join(homedir(), ".config", "orca"));
+export const chatDb = () => join(orcaDir(), "agent-session-domain.db");
 
 export const available = () => existsSync(chatDb());
 
@@ -121,14 +125,23 @@ export async function replies(sessionId: string, epoch: string, limit = 30): Pro
     else if (row.kind === "tool-call" || row.kind === "diff") draft.steps.push({ kind: "tool" });
   }
 
+  // Orca folds messages sent mid-turn into the running turn, and a new turn's item can land before its
+  // prompt, so per-reply turn items can say done too early. The chat's newest turn item says whether
+  // the agent is still working at all.
+  const newestTurn = rows.findLast((r) => r.kind === "turn");
+  const idle = newestTurn ? (parse<Payload>(newestTurn.payload_json)?.body?.state ?? String(newestTurn.lifecycle_state ?? "")) !== "running" : true;
   return drafts
     .filter((d) => d.steps.some((s) => s.kind === "text"))
     .slice(-limit)
     .map((d, i, all) => {
       const { answer, full } = summarize(d.steps);
+      // Ready to read aloud: it ends with the agent's text (not a progress note followed by tool calls that
+      // moved under a message sent mid-turn), and the agent stopped or the person has written again since.
+      const ready = d.steps.at(-1)?.kind === "text" && (idle || d !== drafts.at(-1));
       // A turn with no turn item yet is done once a later prompt exists.
-      const done = d.turnState ? d.turnState !== "running" : i < all.length - 1;
-      return { id: `chat:${sessionId}:${d.id}`, conversationId: `chat:${sessionId}`, at: d.at, prompt: d.prompt, fromAgent: d.fromAgent, answer, full, done };
+      // When the agent has stopped, every reply is finished, even one whose turn item landed under an earlier prompt.
+      const done = idle || (d.turnState ? d.turnState !== "running" : i < all.length - 1);
+      return { id: `chat:${sessionId}:${d.id}`, conversationId: `chat:${sessionId}`, at: d.at, prompt: d.prompt, fromAgent: d.fromAgent, answer, full, done, idle, ready };
     })
     .filter((r) => !isSilent(r.answer));
 }

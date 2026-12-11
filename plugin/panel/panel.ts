@@ -563,16 +563,18 @@ async function refreshReplies() {
   const first = !replies.length || replies[0]?.conversationId !== shownConversation;
   replies = fresh;
   // On opening a conversation everything already finished counts as heard.
-  if (first) for (const r of fresh) if (r.done) settled.add(r.id);
+  if (first) for (const r of fresh) if (r.done || r.ready) settled.add(r.id);
   renderReplies();
   if (!first) autoRead(fresh);
 }
 
 function autoRead(fresh: Reply[]) {
-  const arrived = fresh.filter((r) => r.done && !settled.has(r.id));
+  // While something plays, keep new replies for later: every pulse checks again.
+  if (state === "playing" || state === "loading") return;
+  const arrived = fresh.filter((r) => (r.ready ?? r.done) && !settled.has(r.id));
   for (const r of arrived) settled.add(r.id);
   const newest = arrived.at(-1);
-  if (!newest || !settings.autoRead || state === "playing" || state === "loading") return;
+  if (!newest || !settings.autoRead) return;
   // Orca usually lets a panel start sound without a click; if not, the status says what to do.
   playReply(newest.id);
   if (context.state !== "running") setStatus("New reply. Press play to hear it (sound needs one click first).");
@@ -614,7 +616,7 @@ async function pulse() {
     if (fingerprint !== shownFingerprint) {
       shownFingerprint = fingerprint;
       await refreshReplies();
-    }
+    } else if (replies.length) autoRead(replies);
   } catch (error) {
     setStatus(errorText(error), true);
   } finally {
